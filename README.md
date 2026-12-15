@@ -36,18 +36,31 @@ offline.
    The Python `ollama` package is a client, not the Ollama application or model.
    The other dependencies support document creation.
 
-1. Start the Ollama application, then download the model:
+1. Start the Ollama application, then download **one** model. Choose between
+   the models described below; you do not need both.
+
+   **Default 8B model:**
 
    ```powershell
    ollama pull qwen3-vl:8b
-   ollama list
    ```
 
-   The 8B model is approximately a 6.2 GB download. Allow additional disk space
-   and memory for runtime overhead. A compatible GPU improves speed; CPU
-   processing can be slow. For a smaller model (approximately 3.3 GB), use
-   `ollama pull qwen3-vl:4b` and pass `--model qwen3-vl:4b` when transcribing.
-   See the [model information](https://ollama.com/library/qwen3-vl).
+   **Or, smaller 4B model:**
+
+   ```powershell
+   ollama pull qwen3-vl:4b
+   ```
+
+   `ollama pull` downloads a model for Ollama; it does not transcribe any images.
+   Run `ollama list` to see which models are downloaded.
+
+   If PowerShell doesn't recognize `ollama` after installation, restart VS Code
+   (or your terminal application) so it picks up the updated PATH. To download
+   the default model without restarting, use the usual Windows install path:
+
+   ```powershell
+   & "$env:LOCALAPPDATA\Programs\Ollama\ollama.exe" pull qwen3-vl:8b
+   ```
 
 Document creation uses ReportLab to generate PDFs directly. Microsoft Word,
 Office, and external PDF converters are not required.
@@ -56,9 +69,39 @@ On another computer, repeat these steps, including the model download.
 Do not copy the virtual environment. Copy your images and edited text files
 separately if they are not in Git; the `new` folder is ignored by Git.
 
+## Choose a model
+
+Both models run locally through Ollama. The `8b` and `4b` labels refer to
+approximately 8 billion and 4 billion model parameters, not download sizes.
+
+| Model | Approximate download | Trade-off | How to select it |
+| --- | --- | --- | --- |
+| `qwen3-vl:8b` | 6.2 GB | Larger model; may handle difficult handwriting better, but needs more memory and processing time. | Default; no `--model` argument needed. |
+| `qwen3-vl:4b` | 3.3 GB | Smaller model; generally faster and uses less memory, but handwriting accuracy may be lower. | Add `--model qwen3-vl:4b` each time you transcribe. |
+
+Download your chosen model before using it. Downloading the 4B model does not
+change the script's 8B default. Allow additional disk space and memory beyond
+the download size for runtime overhead. Review sample transcriptions from
+either model; neither guarantees accurate handwriting recognition.
+See the [model information](https://ollama.com/library/qwen3-vl).
+
+A compatible GPU improves speed, but Ollama may run entirely on the CPU,
+which can be slow, especially with the 8B model. While transcription is running,
+run `ollama ps` in another terminal to check the `PROCESSOR` column.
+`100% CPU` means the model is not using GPU acceleration. Try the 4B model if
+the 8B model is too slow on your computer.
+
 ## Extract text from images
 
-Place scans in a folder named `new` beside the script, then run:
+Run commands from the repository folder. In the examples below, **choose one
+transcription command**, not all of them. The Windows and Mac commands are
+alternatives for their respective operating systems.
+
+### Default scan folder and 8B model
+
+Create a folder named `new` beside `read-letters.py` and place your scans there.
+For example, if the repository is `C:\git\read-letters`, the scan folder is
+`C:\git\read-letters\new`. Run:
 
 **Windows (PowerShell):**
 
@@ -72,42 +115,80 @@ Place scans in a folder named `new` beside the script, then run:
 ./.venv/bin/python ./read-letters.py
 ```
 
-Or specify any image folder:
+These commands use the default 8B model and look in `new` beside the script,
+including its subfolders. The `.venv` Python executable comes from the
+environment-creation step above; it must exist before you run these commands.
+
+### Use the smaller 4B model instead
+
+After downloading `qwen3-vl:4b`, use this command **instead of** the default
+command. It still reads scans from `new`; only the model changes.
+
+**Windows (PowerShell):**
+
+```powershell
+.\.venv\Scripts\python.exe .\read-letters.py --model qwen3-vl:4b
+```
+
+**Mac (Terminal):**
+
+```bash
+./.venv/bin/python ./read-letters.py --model qwen3-vl:4b
+```
+
+### Use a different scan folder
+
+An optional folder argument **replaces** `new` as the input folder. The paths
+below are examples: replace them with your actual scan folder. These commands
+use the default 8B model.
 
 **Windows (PowerShell):**
 
 ```powershell
 .\.venv\Scripts\python.exe .\read-letters.py "C:\Scans\Letters"
-.\.venv\Scripts\python.exe .\read-letters.py "C:\Scans\Letters" --model qwen3-vl:4b
 ```
 
 **Mac (Terminal):**
 
 ```bash
 ./.venv/bin/python ./read-letters.py "$HOME/Scans/Letters"
-./.venv/bin/python ./read-letters.py "$HOME/Scans/Letters" --model qwen3-vl:4b
 ```
 
+You can combine a custom folder with `--model qwen3-vl:4b` to use the smaller
+model on that folder.
+
+### Output files and reruns
+
 The script searches subfolders for JPG, JPEG, and PNG images, and writes a UTF-8
-text file beside each image with the same base name. It connects only to
+text file beside each image with the same base name. For example,
+`new\54-01-11-dad-1-richmond.jpg` produces
+`new\54-01-11-dad-1-richmond.txt`. **Images are not moved or changed.**
+
+The script connects only to
 `http://127.0.0.1:11434` and offers the two local model tags above, not cloud tags.
 Keep Ollama running; if its application is not running, start it or run
 `ollama serve` in another terminal. No Azure environment variables are used.
 
 **Existing text files are skipped**, protecting manual corrections. To explicitly
-replace them (including your edits):
+replace them (including your edits) in the default `new` folder with the 8B model:
 
 **Windows (PowerShell):**
 
 ```powershell
-.\.venv\Scripts\python.exe .\read-letters.py "C:\Scans\Letters" --overwrite
+.\.venv\Scripts\python.exe .\read-letters.py --overwrite
 ```
 
 **Mac (Terminal):**
 
 ```bash
-./.venv/bin/python ./read-letters.py "$HOME/Scans/Letters" --overwrite
+./.venv/bin/python ./read-letters.py --overwrite
 ```
+
+To switch models during a run, press **Ctrl+C** in the transcription terminal,
+then rerun with the other model selected. Completed text files are skipped even
+when you change models; the interrupted image is retried if no text file was
+saved. To compare models on the same images, use separate copies in another
+folder, or back up your text files before using `--overwrite`.
 
 The script stops with an error on connection, inference, or file failures.
 Empty or token-limit-truncated responses are not saved. Previously completed
@@ -127,7 +208,9 @@ Use distinct base names if multiple images are in the same folder.
 
 ## Create a document
 
-Put each image and matching text file in `letters` beside the scripts.
+After reviewing the transcriptions, manually move or copy each image and matching
+text file into `letters` beside the scripts. The transcription script does not
+move them there automatically.
 Edit the settings at the top of `create-doc.py` if you want a different input
 folder, document title, century, or output name. The default input path is
 relative to the script, so the repository can move to another computer.

@@ -1,6 +1,7 @@
 # results of script
 *.docx
 *.pdf
+letters.md
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[cod]

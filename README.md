@@ -1,7 +1,7 @@
 # read-letters
 
 Transcribe scanned, handwritten family letters with a downloaded vision model,
-then create a document with each image next to its transcription.
+then create Markdown and PDF documents with the images and transcriptions.
 
 Transcription runs on your computer through [Ollama](https://ollama.com/).
 No Azure endpoint, subscription key, or cloud model is needed. Internet access
@@ -49,10 +49,8 @@ offline.
    `ollama pull qwen3-vl:4b` and pass `--model qwen3-vl:4b` when transcribing.
    See the [model information](https://ollama.com/library/qwen3-vl).
 
-1. To create PDFs with the document script, also install Microsoft Word.
-   `docx2pdf` requires Word on Windows or macOS; PDF conversion is not supported
-   by this script on Linux. On Mac, allow Terminal (or the app running Python)
-   to control Microsoft Word if macOS asks for Automation permission.
+Document creation uses ReportLab to generate PDFs directly. Microsoft Word,
+Office, and external PDF converters are not required.
 
 On another computer, repeat these steps, including the model download.
 Do not copy the virtual environment. Copy your images and edited text files
@@ -133,6 +131,7 @@ Put each image and matching text file in `letters` beside the scripts.
 Edit the settings at the top of `create-doc.py` if you want a different input
 folder, document title, century, or output name. The default input path is
 relative to the script, so the repository can move to another computer.
+Set `docname` to a `.md` filename; the PDF uses the same base name.
 
 **Windows (PowerShell):**
 
@@ -146,10 +145,29 @@ relative to the script, so the repository can move to another computer.
 ./.venv/bin/python ./create-doc.py
 ```
 
-This creates `letters.docx` and `letters.pdf` in the current working directory,
-with the images and transcriptions next to each other. Every image needs a
-matching text file. The document script accepts lowercase `.jpg` and `.png`
-images; use those extensions for scans intended for the document.
+This creates `letters.md` and `letters.pdf` in the current working directory.
+The Markdown contains a heading, image, and transcription for each letter page.
+Image links are relative to the Markdown file, so keep the images with it when
+sharing. The PDF places each image and its transcription side by side, with long
+transcriptions continuing onto additional pages.
+
+If scans and output are on different Windows drives, Markdown uses absolute
+`file:` image links instead; those links work only where that scan path exists.
+
+PDF text uses embedded TrueType fonts, with per-character fallback. ReportLab's
+bundled Bitstream Vera covers Latin text (including characters such as `ł`).
+The script also checks for Windows SimSun, macOS Arial Unicode, and Linux Noto
+Sans in standard font locations. For other scripts, add paths to suitable
+TrueType `.ttf` files (or TrueType-outline `.ttc` collections) in
+`pdf_font_paths` in the **USER INPUT** section. These fonts are tried first.
+Use fonts whose licenses permit PDF embedding. If no configured font covers
+a character, generation fails with its Unicode code point and font setup
+guidance instead of silently printing a missing-glyph box.
+
+Every image needs a matching UTF-8 `.txt` file in the same folder. Missing files
+and invalid image names raise errors rather than silently skipping letters.
+The script accepts `.jpg`, `.jpeg`, and `.png` images (case-insensitive) and
+processes subfolders recursively in relative-path order.
 
 For document headings and sorting, name images:
 
@@ -158,12 +176,16 @@ yy-mm-dd-who-p-where.jpg
 ```
 
 For example: `54-01-11-dad-1-richmond.jpg`, where `p` is the page number.
+The date format is year, month, day. The scanner format
+`yy-mm-dd-who-where_0001.png`, such as `53-12-15-mom-richmond_0001.png`,
+is also supported.
 If you change the naming scheme, update the heading logic in `create-doc.py`.
 
 ## Run tests
 
-Tests use mocked inference and temporary images; they do not need a downloaded
-model and do not send scans anywhere.
+Tests cover transcription and Markdown/PDF creation with mocked inference and
+temporary images; they do not need a downloaded model and do not send scans
+anywhere.
 
 **Windows (PowerShell):**
 

@@ -1,0 +1,193 @@
+import importlib.util
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest.mock import MagicMock, Mock, patch
+
+from ollama import ResponseError
+
+
+spec = importlib.util.spec_from_file_location(
+    "read_letters", Path(__file__).resolve().parents[1] / "read-letters.py"
+)
+read_letters = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(read_letters)
+
+
+def response(text, reason="stop"):
+    return SimpleNamespace(message=SimpleNamespace(content=text), done_reason=reason)
+
+
+class TranscriptionTests(unittest.TestCase):
+    def test_recursive_images_write_utf8_and_skip_existing_text(self):
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            nested = folder / "nested"
+            nested.mkdir()
+            image = nested / "letter.page.JPG"
+            image.touch()
+            (folder / "other.jpeg").touch()
+            (folder / "edited.png").touch()
+            edited = folder / "edited.txt"
+            edited.write_bytes(b"Manual corrections\r\n")
+            (folder / "notes.txt").write_text("Not an image", encoding="utf-8")
+            client = Mock()
+            client.chat.return_value = response("  Caf\u00e9\nSecond line  ")
+
+            count = read_letters.transcribe_folder(folder, client, "qwen3-vl:8b")
+
+            self.assertEqual(count, 2)
+            self.assertEqual(image.with_suffix(".txt").read_text(encoding="utf-8"), "Caf\u00e9\nSecond line\n")
+            self.assertEqual(edited.read_bytes(), b"Manual corrections\r\n")
+            self.assertEqual(client.chat.call_count, 2)
+            image_paths = [
+                call.kwargs["messages"][0]["images"][0]
+                for call in client.chat.call_args_list
+            ]
+            self.assertCountEqual(image_paths, [str(image), str(folder / "other.jpeg")])
+
+    def test_overwrite_replaces_existing_transcription(self):
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            (folder / "letter.png").touch()
+            output = folder / "letter.txt"
+            output.write_text("Old text", encoding="utf-8")
+            client = Mock()
+            client.chat.return_value = response("New text")
+
+            read_letters.transcribe_folder(folder, client, "qwen3-vl:4b", overwrite=True)
+
+            self.assertEqual(output.read_text(encoding="utf-8"), "New text\n")
+            self.assertEqual(client.chat.call_args.kwargs["model"], "qwen3-vl:4b")
+
+    def test_failed_or_invalid_inference_does_not_modify_outputs(self):
+        for existing in (False, True):
+            for result in (response(" "), response("Partial", "length"), ResponseError("Failed", 500)):
+                with self.subTest(existing=existing, result=result), TemporaryDirectory() as directory:
+                    folder = Path(directory)
+                    (folder / "letter.png").touch()
+                    output = folder / "letter.txt"
+                    if existing:
+                        output.write_bytes(b"Keep corrections")
+                    client = Mock()
+                    if isinstance(result, ResponseError):
+                        client.chat.side_effect = result
+                    else:
+                        client.chat.return_value = result
+
+                    with self.assertRaises((ValueError, ResponseError)):
+                        read_letters.transcribe_folder(folder, client, "qwen3-vl:8b", overwrite=True)
+
+                    if existing:
+                        self.assertEqual(output.read_bytes(), b"Keep corrections")
+                    else:
+                        self.assertFalse(output.exists())
+
+    def test_missing_folder_is_an_error(self):
+        with TemporaryDirectory() as directory:
+            client = Mock()
+            with self.assertRaises(NotADirectoryError):
+                read_letters.transcribe_folder(Path(directory) / "missing", client, "qwen3-vl:8b")
+            client.chat.assert_not_called()
+
+    def test_write_and_close_failures_leave_outputs_unchanged(self):
+        create_temporary = read_letters.NamedTemporaryFile
+        for existing in (False, True):
+            for failure in ("write", "close"):
+                with self.subTest(existing=existing, failure=failure), TemporaryDirectory() as directory:
+                    folder = Path(directory)
+                    image = folder / "letter.png"
+                    image.touch()
+                    output = image.with_suffix(".txt")
+                    if existing:
+                        output.write_bytes(b"Manual corrections")
+                    client = Mock()
+                    client.chat.return_value = response("New transcription")
+
+                    def failing_temporary(*args, **kwargs):
+                        file = create_temporary(*args, **kwargs)
+                        wrapped = Mock(wraps=file)
+                        wrapped.name = file.name
+
+                        def fail_write(text):
+                            file.write(text[:3])
+                            raise OSError("Disk full")
+
+                        def close(*exc):
+                            file.__exit__(*exc)
+                            if failure == "close":
+                                raise OSError("Close failed")
+
+                        if failure == "write":
+                            wrapped.write.side_effect = fail_write
+                        context = MagicMock()
+                        context.__enter__.return_value = wrapped
+                        context.__exit__.side_effect = close
+                        return context
+
+                    with patch.object(read_letters, "NamedTemporaryFile", side_effect=failing_temporary):
+                        with self.assertRaises(OSError):
+                            read_letters.transcribe_folder(
+                                folder, client, "qwen3-vl:8b", overwrite=existing
+                            )
+
+                    if existing:
+                        self.assertEqual(output.read_bytes(), b"Manual corrections")
+                    else:
+                        self.assertFalse(output.exists())
+                    self.assertEqual(set(folder.iterdir()), {image, output} if existing else {image})
+
+    def test_concurrent_output_is_not_overwritten(self):
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            image = folder / "letter.png"
+            image.touch()
+            output = image.with_suffix(".txt")
+            client = Mock()
+
+            def concurrent_transcription(**kwargs):
+                output.write_bytes(b"Concurrent corrections")
+                return response("Model transcription")
+
+            client.chat.side_effect = concurrent_transcription
+            with self.assertRaises(FileExistsError):
+                read_letters.transcribe_folder(folder, client, "qwen3-vl:8b")
+
+            self.assertEqual(output.read_bytes(), b"Concurrent corrections")
+            self.assertEqual(set(folder.iterdir()), {image, output})
+
+    def test_publication_failure_cleans_up_and_preserves_corrections(self):
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            image = folder / "letter.png"
+            image.touch()
+            output = image.with_suffix(".txt")
+            output.write_bytes(b"Manual corrections")
+            client = Mock()
+            client.chat.return_value = response("New transcription")
+            with patch.object(read_letters.os, "replace", side_effect=OSError("Permission denied")):
+                with self.assertRaises(OSError):
+                    read_letters.transcribe_folder(folder, client, "qwen3-vl:8b", overwrite=True)
+
+            self.assertEqual(output.read_bytes(), b"Manual corrections")
+            self.assertEqual(set(folder.iterdir()), {image, output})
+
+    def test_connection_failure_returns_nonzero_with_setup_guidance(self):
+        with TemporaryDirectory() as directory:
+            (Path(directory) / "letter.png").touch()
+            with (
+                patch("sys.argv", ["read-letters.py", directory]),
+                patch.object(read_letters, "Client") as client,
+                patch("sys.stderr") as stderr,
+            ):
+                client.return_value.chat.side_effect = ConnectionError("Ollama is not running")
+                self.assertEqual(read_letters.main(), 1)
+                self.assertIn("ollama pull qwen3-vl:8b", str(stderr.write.call_args_list))
+                client.assert_called_once_with(
+                    host="http://127.0.0.1:11434", trust_env=False, timeout=600
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()

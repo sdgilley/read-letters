@@ -7,7 +7,7 @@ from PIL import Image
 
 
 spec = importlib.util.spec_from_file_location(
-    "create_doc", Path(__file__).with_name("create-doc.py")
+    "create_doc", Path(__file__).resolve().parents[1] / "create-doc.py"
 )
 create_doc = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(create_doc)

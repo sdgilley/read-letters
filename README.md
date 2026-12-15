@@ -1,63 +1,178 @@
 # read-letters
 
-I created this project to transcribe & display letters my parents sent to each other.  I first scanned the letters, which were written in cursive and hard to read.  This project transcribes the letters, then adds them all into a document.
+Transcribe scanned, handwritten family letters with a downloaded vision model,
+then create a document with each image next to its transcription.
 
-There are two major steps to this project:
+Transcription runs on your computer through [Ollama](https://ollama.com/).
+No Azure endpoint, subscription key, or cloud model is needed. Internet access
+is needed for initial software and model downloads; transcription can then run
+offline.
 
-1. Extract the text from scanned images
-1. Create a document with image / text next to each other
+## Set up a computer
 
-## Prerequisites
+1. Install Python 3.10 or later and Ollama:
+   [Windows](https://ollama.com/download/windows) or
+   [Mac](https://ollama.com/download/mac).
+   Use a current Ollama release (Qwen3-VL requires at least 0.12.7).
+1. Clone or copy this repository. Open PowerShell (Windows) or Terminal (Mac)
+   in its folder.
+1. Create a virtual environment and install the Python dependencies:
 
-* Create a [Computer Vision resource](https://portal.azure.com/#create/Microsoft.CognitiveServicesComputerVision) in the Azure portal to get your key and endpoint. After it deploys, click **Go to resource**.
+   **Windows (PowerShell):**
 
-    * You will need the key and endpoint from the resource you create to connect your application to the Computer Vision service. Add your key and endpoint as environment variables as shown below.
-    * You can use the free pricing tier (`F0`) to try the service, and upgrade later to a paid tier for production. 
+   ```powershell
+   python -m venv .venv
+   .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+   ```
 
-* Create the following environment variables to be accessed when you run the Python script:
-    * `COMPUTER_VISION_ENDPOINT` - the endpoint you created from the OCR Quickstart
-    * `COMPUTER_VISION_SUBSCRIPTION_KEY` - the key you created from the OCR Quickstart
+   **Mac (Terminal):**
 
-* Install the following libraries for `read-letters.py`:
+   ```bash
+   python3 -m venv .venv
+   ./.venv/bin/python -m pip install -r requirements.txt
+   ```
 
-    ```console
-    pip install --upgrade azure-cognitiveservices-vision-computervision
-    pip install pillow
-    pip install PyGithub  
-    ```
+   These commands use the virtual environment directly; activation is not needed.
+   The Python `ollama` package is a client, not the Ollama application or model.
+   The other dependencies support document creation.
 
-* Install the following libraries for `create-doc.py`:
+1. Start the Ollama application, then download the model:
 
-    ```console
-    pip install python-docx
-    pip install docx2pdf
-    ```
+   ```powershell
+   ollama pull qwen3-vl:8b
+   ollama list
+   ```
+
+   The 8B model is approximately a 6.2 GB download. Allow additional disk space
+   and memory for runtime overhead. A compatible GPU improves speed; CPU
+   processing can be slow. For a smaller model (approximately 3.3 GB), use
+   `ollama pull qwen3-vl:4b` and pass `--model qwen3-vl:4b` when transcribing.
+   See the [model information](https://ollama.com/library/qwen3-vl).
+
+1. To create PDFs with the document script, also install Microsoft Word.
+   `docx2pdf` requires Word on Windows or macOS; PDF conversion is not supported
+   by this script on Linux. On Mac, allow Terminal (or the app running Python)
+   to control Microsoft Word if macOS asks for Automation permission.
+
+On another computer, repeat these steps, including the model download.
+Do not copy the virtual environment. Copy your images and edited text files
+separately if they are not in Git; the `new` folder is ignored by Git.
 
 ## Extract text from images
 
-First, run `read-letters.py` to read the text from the images. This creates a .txt file for each image file in the given directory.
+Place scans in a folder named `new` beside the script, then run:
 
-You may want to then read the .txt files and fix any errors. For my parent's letters, it gets around 60% right, so it still needs some manual editing.
+**Windows (PowerShell):**
+
+```powershell
+.\.venv\Scripts\python.exe .\read-letters.py
+```
+
+**Mac (Terminal):**
+
+```bash
+./.venv/bin/python ./read-letters.py
+```
+
+Or specify any image folder:
+
+**Windows (PowerShell):**
+
+```powershell
+.\.venv\Scripts\python.exe .\read-letters.py "C:\Scans\Letters"
+.\.venv\Scripts\python.exe .\read-letters.py "C:\Scans\Letters" --model qwen3-vl:4b
+```
+
+**Mac (Terminal):**
+
+```bash
+./.venv/bin/python ./read-letters.py "$HOME/Scans/Letters"
+./.venv/bin/python ./read-letters.py "$HOME/Scans/Letters" --model qwen3-vl:4b
+```
+
+The script searches subfolders for JPG, JPEG, and PNG images, and writes a UTF-8
+text file beside each image with the same base name. It connects only to
+`http://127.0.0.1:11434` and offers the two local model tags above, not cloud tags.
+Keep Ollama running; if its application is not running, start it or run
+`ollama serve` in another terminal. No Azure environment variables are used.
+
+**Existing text files are skipped**, protecting manual corrections. To explicitly
+replace them (including your edits):
+
+**Windows (PowerShell):**
+
+```powershell
+.\.venv\Scripts\python.exe .\read-letters.py "C:\Scans\Letters" --overwrite
+```
+
+**Mac (Terminal):**
+
+```bash
+./.venv/bin/python ./read-letters.py "$HOME/Scans/Letters" --overwrite
+```
+
+The script stops with an error on connection, inference, or file failures.
+Empty or token-limit-truncated responses are not saved. Previously completed
+files remain available; rerun without `--overwrite` to resume.
+Transcriptions are written and closed in a sibling temporary file before being
+published. A write or close failure leaves no partial transcription and preserves
+any existing corrections. Without `--overwrite`, publication uses a hard link
+to avoid replacing files created concurrently; the destination filesystem must
+support hard links (such as NTFS or APFS). Publication failures are reported
+instead of falling back to an unsafe write.
+
+Test a few representative pages first. Cursive handwriting is difficult, and a
+vision model can invent plausible words. The prompt requests literal transcription
+and `[guess]` for unreadable words, but this is not a guarantee. Review and
+correct the output before creating a document. Save edited files as UTF-8.
+Use distinct base names if multiple images are in the same folder.
 
 ## Create a document
 
-Once you have extracted text, run `create-doc.py` to create a document with the images and text next to each other. This script creates both a .docx and .pdf file with the images and text.
+Put each image and matching text file in `letters` beside the scripts.
+Edit the settings at the top of `create-doc.py` if you want a different input
+folder, document title, century, or output name. The default input path is
+relative to the script, so the repository can move to another computer.
 
-(Not much error checking here yet, so make sure each image has a corresponding .txt file.)
+**Windows (PowerShell):**
 
-`create-doc.py` assumes the following format for each image:
+```powershell
+.\.venv\Scripts\python.exe .\create-doc.py
+```
 
-mm-dd-yy-who-p-where.jpg (or .png) where:
+**Mac (Terminal):**
 
-* yy-mm-dd: year, day, month 
-* who: Who the letter is from
-* p: Page number
-* where: Where the letter was sent from
+```bash
+./.venv/bin/python ./create-doc.py
+```
 
-For example: 54-01-11-dad-1-richmond.jpg
-(This format helps create a natural sort order)
+This creates `letters.docx` and `letters.pdf` in the current working directory,
+with the images and transcriptions next to each other. Every image needs a
+matching text file. The document script accepts lowercase `.jpg` and `.png`
+images; use those extensions for scans intended for the document.
 
-The script reads this information to form the heading for each image.  If you change the format of these files, change the script section that puts together a heading as well.
+For document headings and sorting, name images:
 
-If you have some other way you want to sort your images, use that in the name instead.  But then make sure to modify the heading variable in the script to reflect what the name means.  
+```text
+yy-mm-dd-who-p-where.jpg
+```
 
+For example: `54-01-11-dad-1-richmond.jpg`, where `p` is the page number.
+If you change the naming scheme, update the heading logic in `create-doc.py`.
+
+## Run tests
+
+Tests use mocked inference and temporary images; they do not need a downloaded
+model and do not send scans anywhere.
+
+**Windows (PowerShell):**
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests
+```
+
+**Mac (Terminal):**
+
+```bash
+./.venv/bin/python -m unittest discover -s tests
+```

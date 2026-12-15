@@ -18,7 +18,9 @@ Install these packages before running this script:
 
 ##### USER INPUT #####
 # path to the folder with image a text files.
-img_path = "C:\\Git\\read-letters\\letters\\" 
+from pathlib import Path
+
+img_path = str(Path(__file__).resolve().parent / "letters")
 title = "Letters from Mom & Dad"
 century = "19" # century of the letter
 docname = "letters.docx" #name of the output document
@@ -66,7 +68,7 @@ for path,dirs,files in os.walk(img_path):
             img_path = os.path.join(path,file)
 
             # read the text file for this image
-            with open(txt_path) as f:
+            with open(txt_path, encoding="utf-8-sig") as f:
                 txt = f.read()
             f.close()
             

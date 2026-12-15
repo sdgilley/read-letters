@@ -1,97 +1,104 @@
-'''
-Read a scanned letter image and transcribe the text using Azure Cognitive Services Computer Vision API
+"""Transcribe scanned letters with a downloaded model running in local Ollama."""
 
-This script accesses environment variables 
-      COMPUTER_VISION_ENDPOINT, COMPUTER_VISION_SUBSCRIPTION_KEY 
-      see readme for details
-
- This script needs the following packages:
-     pip install --upgrade azure-cognitiveservices-vision-computervision
-     pip install pillow
-     pip install PyGithub  
-
-References:
-    - SDK: https://docs.microsoft.com/en-us/python/api/azure-cognitiveservices-vision-computervision/azure.cognitiveservices.vision.computervision?view=azure-python
-    - Documentaion: https://docs.microsoft.com/en-us/azure/cognitive-services/computer-vision/index
-    - API: https://westus.dev.cognitive.microsoft.com/docs/services/computer-vision-v3-2/operations/5d986960601faab4bf452005
-'''
-
-##### USER INPUT #####
-img_path = "C:\\Git\\read-letters\\new"
-######################
-
-from azure.cognitiveservices.vision.computervision import ComputerVisionClient
-from azure.cognitiveservices.vision.computervision.models import OperationStatusCodes
-from azure.cognitiveservices.vision.computervision.models import VisualFeatureTypes
-from msrest.authentication import CognitiveServicesCredentials
-
-from array import array
+import argparse
 import os
-from PIL import Image
+from pathlib import Path
 import sys
-import time
+from tempfile import NamedTemporaryFile
 
-# Authenticate with key, endpoint from environment variables (assumes you've exported these)
-# if not there, tell user to set it
-try:    
-    endpoint = os.environ['COMPUTER_VISION_ENDPOINT']
-except:
-    print("Please set COMPUTER_VISION_ENDPOINT environment variable")
-    sys.exit()
-
-try:
-    subscription_key = os.environ['COMPUTER_VISION_SUBSCRIPTION_KEY']
-except:
-    print("Please set COMPUTER_VISION_SUBSCRIPTION_KEY environment variable")
-    sys.exit()
-# *** End of Authenticate - you're now ready to run the script.
-
-# Create the client
-computervision_client = ComputerVisionClient(endpoint, CognitiveServicesCredentials(subscription_key))
+import httpx
+from ollama import Client, ResponseError
 
 
-'''
-OCR: Read File using the Read API, extract text - local
-This example extracts text from a local image, then writes the text to a .txt file with the same name
-'''
+PROMPT = (
+    "Transcribe the handwritten letter in this image. Return only the literal "
+    "transcription, preserving line breaks, spelling, and punctuation. "
+    "Do not summarize, correct, or add commentary. Mark unreadable words as "
+    "[guess] to indicate guessing."
+)
+LOCAL_MODELS = ("qwen3-vl:8b", "qwen3-vl:4b")
 
-num = 0
-print(f"===== Reading images in {img_path} =====")
-import os
-# find the file names from the local repo.
-for path,dirs,files in os.walk(img_path):
-    for file in files: 
-        read_image_path = os.path.join(path,file)
-        fn = file.split('.')[0]
-        ext = file.split('.')[1]
-        
-        if ext in ['jpg', 'png']: # only process the image files
-            write_fn = os.path.join(path,f"{fn}.txt") # name the text file with same name as image
-            f = open(write_fn, 'w+') # open the text file for writing
-            read_image = open(read_image_path, "rb")             # Open the image
 
-            # Call API with image and raw response (allows you to get the operation location)
-            read_response = computervision_client.read_in_stream(read_image, raw=True)
-            # Get the operation location (URL with ID as last appendage)
-            read_operation_location = read_response.headers["Operation-Location"]
-            # Take the ID off and use to get results
-            operation_id = read_operation_location.split("/")[-1]
+def transcribe_folder(folder: Path, client: Client, model: str, overwrite: bool = False) -> int:
+    if not folder.is_dir():
+        raise NotADirectoryError(f"Image folder does not exist: {folder}")
 
-            # Call the "GET" API and wait for the retrieval of the results
-            while True:
-                read_result = computervision_client.get_read_result(operation_id)
-                if read_result.status.lower () not in ['notstarted', 'running']:
-                    break
-                print (f"*** Processing {file} ***")
-                time.sleep(10)
+    processed = 0
+    skipped = 0
+    for image in sorted(folder.rglob("*")):
+        if not image.is_file() or image.suffix.lower() not in {".jpg", ".jpeg", ".png"}:
+            continue
+        output = image.with_suffix(".txt")
+        if output.exists() and not overwrite:
+            print(f"Skipping {image}: {output.name} already exists")
+            skipped += 1
+            continue
 
-            # write the results to the text file, line by line
-            if read_result.status == OperationStatusCodes.succeeded:
-                for text_result in read_result.analyze_result.read_results:
-                    for line in text_result.lines:
-                        f.write(line.text)
-                        f.write('\n')
-            print()
-            num += 1
+        print(f"Transcribing {image}", flush=True)
+        response = client.chat(
+            model=model,
+            messages=[{"role": "user", "content": PROMPT, "images": [str(image)]}],
+            options={"temperature": 0},
+            stream=False,
+        )
+        text = response.message.content.strip()
+        if not text:
+            raise ValueError(f"No transcription returned for {image}; no text file written.")
+        if response.done_reason == "length":
+            raise ValueError(f"Transcription was truncated for {image}; no text file written.")
 
-print(f"Finished processing {num} images")
+        temporary = None
+        try:
+            with NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=output.parent,
+                prefix=f".{output.name}.", suffix=".tmp", delete=False,
+            ) as file:
+                temporary = Path(file.name)
+                file.write(text + "\n")
+                file.flush()
+                os.fsync(file.fileno())
+            if overwrite:
+                os.replace(temporary, output)
+            else:
+                # A hard link publishes the complete file without replacing a racing writer.
+                os.link(temporary, output)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+        processed += 1
+
+    print(f"Finished processing {processed} images; skipped {skipped} existing text files.")
+    return processed
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "folder",
+        nargs="?",
+        type=Path,
+        default=Path(__file__).resolve().parent / "new",
+        help="Image folder, searched recursively (default: new beside this script).",
+    )
+    parser.add_argument("--model", choices=LOCAL_MODELS, default=LOCAL_MODELS[0])
+    parser.add_argument(
+        "--overwrite", action="store_true", help="Replace existing text files, including manual edits."
+    )
+    args = parser.parse_args()
+
+    # Explicit loopback host and no proxy prevent environment settings routing images elsewhere.
+    client = Client(host="http://127.0.0.1:11434", trust_env=False, timeout=600)
+    try:
+        transcribe_folder(args.folder, client, args.model, args.overwrite)
+    except (ConnectionError, httpx.HTTPError, ResponseError, OSError, ValueError) as error:
+        print(f"Error: {error}", file=sys.stderr)
+        print(
+            f"Check the image folder, start Ollama, and run: ollama pull {args.model}",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,11 +1,12 @@
 import importlib.util
+from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, Mock, patch
 
-from ollama import ResponseError
+from ollama import ChatResponse, ResponseError
 
 
 spec = importlib.util.spec_from_file_location(
@@ -46,6 +47,10 @@ class TranscriptionTests(unittest.TestCase):
                 for call in client.chat.call_args_list
             ]
             self.assertCountEqual(image_paths, [str(image), str(folder / "other.jpeg")])
+            self.assertEqual(
+                client.chat.call_args.kwargs["options"], {"temperature": 0, "num_ctx": 8192}
+            )
+            self.assertIs(client.chat.call_args.kwargs["think"], False)
 
     def test_overwrite_replaces_existing_transcription(self):
         with TemporaryDirectory() as directory:
@@ -60,6 +65,23 @@ class TranscriptionTests(unittest.TestCase):
 
             self.assertEqual(output.read_text(encoding="utf-8"), "New text\n")
             self.assertEqual(client.chat.call_args.kwargs["model"], "qwen3-vl:4b")
+
+    def test_cli_defaults_to_instruct_model(self):
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            (folder / "letter.png").touch()
+            with (
+                patch("sys.argv", ["read-letters.py", directory]),
+                patch.object(read_letters, "Client") as client,
+            ):
+                client.return_value.chat.return_value = response("Transcribed text")
+                self.assertEqual(read_letters.main(), 0)
+                self.assertEqual(
+                    client.return_value.chat.call_args.kwargs["model"], "qwen3-vl:4b-instruct"
+                )
+            self.assertEqual(
+                (folder / "letter.txt").read_text(encoding="utf-8"), "Transcribed text\n"
+            )
 
     def test_failed_or_invalid_inference_does_not_modify_outputs(self):
         for existing in (False, True):
@@ -90,6 +112,123 @@ class TranscriptionTests(unittest.TestCase):
             with self.assertRaises(NotADirectoryError):
                 read_letters.transcribe_folder(Path(directory) / "missing", client, "qwen3-vl:8b")
             client.chat.assert_not_called()
+
+    def test_debug_stream_assembles_text_and_reports_metrics(self):
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            (folder / "letter.png").touch()
+            client = Mock()
+            client.chat.return_value = iter([
+                ChatResponse(message={"role": "assistant", "content": " Caf\u00e9\n"}, done=False),
+                ChatResponse(
+                    message={"role": "assistant", "thinking": "Private reasoning"}, done=False
+                ),
+                ChatResponse(message={"role": "assistant", "content": "Second line "}, done=False),
+                ChatResponse(
+                    message={"role": "assistant", "content": ""}, done=True, done_reason="stop",
+                    prompt_eval_count=100, eval_count=20, eval_duration=2_000_000_000,
+                    total_duration=3_000_000_000,
+                ),
+            ])
+            with (
+                patch("sys.stderr", new_callable=StringIO) as stderr,
+                patch("sys.argv", [
+                    "read-letters.py", directory, "--model", "qwen3-vl:4b-instruct",
+                    "--context-size", "16384", "--debug",
+                ]),
+                patch.object(read_letters, "Client", return_value=client),
+            ):
+                self.assertEqual(read_letters.main(), 0)
+            self.assertEqual(
+                (folder / "letter.txt").read_text(encoding="utf-8"), "Caf\u00e9\nSecond line\n"
+            )
+            self.assertTrue(client.chat.call_args.kwargs["stream"])
+            self.assertEqual(client.chat.call_args.kwargs["model"], "qwen3-vl:4b-instruct")
+            self.assertIs(client.chat.call_args.kwargs["think"], False)
+            self.assertEqual(client.chat.call_args.kwargs["options"]["num_ctx"], 16384)
+            diagnostics = stderr.getvalue()
+            self.assertIn("waiting for Ollama", diagnostics)
+            self.assertIn("generated_tokens=20", diagnostics)
+            self.assertIn("total_duration=3.00s", diagnostics)
+            self.assertIn("generation_rate=10.00 tokens/s", diagnostics)
+            self.assertIn(r"Caf\xe9\nSecond line", diagnostics)
+            self.assertIn("thinking_characters=17", diagnostics)
+            self.assertNotIn("Private reasoning", diagnostics)
+
+    def test_debug_invalid_stream_preserves_corrections(self):
+        for ending in ("length", "incomplete", "error"):
+            with self.subTest(ending=ending), TemporaryDirectory() as directory:
+                folder = Path(directory)
+                (folder / "letter.png").touch()
+                output = folder / "letter.txt"
+                output.write_bytes(b"Manual corrections")
+                client = Mock()
+
+                def stream():
+                    yield ChatResponse(
+                        message={"role": "assistant", "content": "\n\n  "}, done=False
+                    )
+                    if ending == "error":
+                        raise ConnectionError("Stream interrupted")
+                    if ending == "length":
+                        yield ChatResponse(
+                            message={"role": "assistant", "content": ""},
+                            done=True, done_reason="length", eval_count=6000,
+                        )
+
+                client.chat.return_value = stream()
+                with patch("sys.stderr", new_callable=StringIO) as stderr:
+                    with self.assertRaises((ValueError, ConnectionError)) as error:
+                        read_letters.transcribe_folder(
+                            folder, client, "qwen3-vl:4b", overwrite=True, debug=True
+                        )
+                self.assertIn("non_whitespace=0", stderr.getvalue())
+                self.assertIn(r"\n\n  ", stderr.getvalue())
+                if ending == "length":
+                    self.assertIn("token limit", str(error.exception))
+                    self.assertIn("generated_tokens=6000", stderr.getvalue())
+                self.assertEqual(output.read_bytes(), b"Manual corrections")
+                self.assertEqual(
+                    {path.name for path in folder.iterdir()}, {"letter.png", "letter.txt"}
+                )
+
+    def test_empty_truncated_response_reports_token_limit_and_preserves_output(self):
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            (folder / "letter.png").touch()
+            output = folder / "letter.txt"
+            output.write_bytes(b"Manual corrections")
+            with (
+                patch("sys.argv", [
+                    "read-letters.py", directory, "--overwrite", "--context-size", "16384",
+                ]),
+                patch.object(read_letters, "Client") as client,
+                patch("sys.stderr") as stderr,
+            ):
+                client.return_value.chat.return_value = response("", "length")
+                self.assertEqual(read_letters.main(), 1)
+                self.assertEqual(
+                    client.return_value.chat.call_args.kwargs["options"]["num_ctx"], 16384
+                )
+                errors = str(stderr.write.call_args_list)
+                self.assertIn("token limit", errors)
+                self.assertIn("--context-size 32768", errors)
+                self.assertNotIn("No transcription returned", errors)
+                self.assertNotIn("ollama pull", errors)
+                self.assertEqual(output.read_bytes(), b"Manual corrections")
+
+    def test_nonpositive_context_size_is_rejected_before_connecting(self):
+        for size in ("0", "-1"):
+            with (
+                self.subTest(size=size),
+                patch("sys.argv", ["read-letters.py", "--context-size", size]),
+                patch.object(read_letters, "Client") as client,
+                patch("sys.stderr"),
+            ):
+                with self.assertRaises(SystemExit) as error:
+                    read_letters.main()
+                self.assertEqual(error.exception.code, 2)
+                client.assert_not_called()
 
     def test_write_and_close_failures_leave_outputs_unchanged(self):
         create_temporary = read_letters.NamedTemporaryFile
@@ -183,7 +322,7 @@ class TranscriptionTests(unittest.TestCase):
             ):
                 client.return_value.chat.side_effect = ConnectionError("Ollama is not running")
                 self.assertEqual(read_letters.main(), 1)
-                self.assertIn("ollama pull qwen3-vl:8b", str(stderr.write.call_args_list))
+                self.assertIn("Check that Ollama is running", str(stderr.write.call_args_list))
                 client.assert_called_once_with(
                     host="http://127.0.0.1:11434", trust_env=False, timeout=600
                 )

@@ -123,7 +123,7 @@ instead of falling back to an unsafe write.
 
 Test a few representative pages first. Cursive handwriting is difficult, and a
 vision model can invent plausible words. The prompt requests literal transcription
-and `[illegible]` for unreadable words, but this is not a guarantee. Review and
+and `[guess]` for unreadable words, but this is not a guarantee. Review and
 correct the output before creating a document. Save edited files as UTF-8.
 Use distinct base names if multiple images are in the same folder.
 

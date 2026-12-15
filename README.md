@@ -151,6 +151,19 @@ Image links are relative to the Markdown file, so keep the images with it when
 sharing. The PDF places each image and its transcription side by side, with long
 transcriptions continuing onto additional pages.
 
+If scans and output are on different Windows drives, Markdown uses absolute
+`file:` image links instead; those links work only where that scan path exists.
+
+PDF text uses embedded TrueType fonts, with per-character fallback. ReportLab's
+bundled Bitstream Vera covers Latin text (including characters such as `ł`).
+The script also checks for Windows SimSun, macOS Arial Unicode, and Linux Noto
+Sans in standard font locations. For other scripts, add paths to suitable
+TrueType `.ttf` files (or TrueType-outline `.ttc` collections) in
+`pdf_font_paths` in the **USER INPUT** section. These fonts are tried first.
+Use fonts whose licenses permit PDF embedding. If no configured font covers
+a character, generation fails with its Unicode code point and font setup
+guidance instead of silently printing a missing-glyph box.
+
 Every image needs a matching UTF-8 `.txt` file in the same folder. Missing files
 and invalid image names raise errors rather than silently skipping letters.
 The script accepts `.jpg`, `.jpeg`, and `.png` images (case-insensitive) and

@@ -14,9 +14,12 @@ import re
 from urllib.parse import quote
 from xml.sax.saxutils import escape
 
+import reportlab
 from reportlab.lib.pagesizes import letter
 from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.lib.units import inch
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import Image, Paragraph, SimpleDocTemplate, Spacer, Table
 
 ##### USER INPUT #####
@@ -24,6 +27,8 @@ img_path = Path(__file__).resolve().parent / "letters"
 title = "Letters from Mom & Dad"
 century = "19"
 docname = "letters.md"
+# Optional additional TrueType fonts, tried before the bundled/system fonts.
+pdf_font_paths: list[Path] = []
 ######################
 
 
@@ -32,10 +37,9 @@ def letter_heading(image: Path, century: str) -> str:
     if len(parts) != 5:
         raise ValueError(f"Invalid letter image name: {image.name}")
     yr, mo, da, who, remainder = parts
-    if "_" in remainder:
-        where, page = remainder.rsplit("_", 1)
-    else:
-        page, separator, where = remainder.partition("-")
+    page, separator, where = remainder.partition("-")
+    if not (separator and page.isdigit()):
+        where, separator, page = remainder.rpartition("_")
         if not separator:
             raise ValueError(f"Invalid letter image name: {image.name}")
     if not page.isdigit() or not where:
@@ -47,7 +51,67 @@ def letter_heading(image: Path, century: str) -> str:
 
 
 def markdown_text(text: str) -> str:
-    return re.sub(r"([\\`*_\[\]<>#|])", r"\\\1", text)
+    return re.sub(r"([\\`*_\[\]<>#|&.!()+{}=~\-])", r"\\\1", text)
+
+
+def image_link(image: Path, output_folder: Path) -> str:
+    try:
+        relative = os.path.relpath(image, output_folder)
+    except ValueError:
+        # Windows cannot construct relative paths across drive letters.
+        return image.resolve().as_uri()
+    return quote(Path(relative).as_posix(), safe="/")
+
+
+def load_pdf_fonts() -> list[TTFont]:
+    candidates = [
+        *pdf_font_paths,
+        Path(reportlab.__file__).parent / "fonts" / "Vera.ttf",
+    ]
+    system_fonts = [
+        Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts" / "simsun.ttc",
+        Path("/System/Library/Fonts/Supplemental/Arial Unicode.ttf"),
+        Path("/Library/Fonts/Arial Unicode.ttf"),
+        Path("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf"),
+    ]
+    candidates.extend(path for path in system_fonts if path.is_file())
+    fonts = []
+    for index, path in enumerate(candidates):
+        font = TTFont(f"LettersFont{index}", str(path))
+        pdfmetrics.registerFont(font)
+        fonts.append(font)
+    return fonts
+
+
+def pdf_text(text: str, fonts: list[TTFont]) -> str:
+    runs = []
+    current_font = ""
+    characters: list[str] = []
+    for character in text:
+        font = next(
+            (font for font in fonts
+             if character.isspace() or font.face.charToGlyph.get(ord(character))),
+            None,
+        )
+        if font is None:
+            raise ValueError(
+                f"No PDF font covers U+{ord(character):04X}. "
+                "Add a TrueType font covering this character to pdf_font_paths."
+            )
+        if current_font and current_font != font.fontName:
+            runs.append(
+                f'<font name="{current_font}">'
+                f'{escape("".join(characters)).replace(chr(10), "<br/>")}</font>'
+            )
+            characters = []
+        current_font = font.fontName
+        characters.append(character)
+    if characters:
+        runs.append(
+            f'<font name="{current_font}">'
+            f'{escape("".join(characters)).replace(chr(10), "<br/>")}</font>'
+        )
+    return "".join(runs)
 
 
 def create_documents(
@@ -75,18 +139,19 @@ def create_documents(
         title=title,
     )
     styles = getSampleStyleSheet()
-    story = [Paragraph(escape(title), styles["Title"])]
+    fonts = load_pdf_fonts()
+    for name in ("Title", "Heading2", "BodyText"):
+        styles[name].fontName = fonts[0].fontName
+    story = [Paragraph(pdf_text(title, fonts), styles["Title"])]
     markdown = [f"# {markdown_text(title)}\n\n"]
     column_width = pdf.width / 2
     for image_path in images:
         heading = letter_heading(image_path, century)
         text = image_path.with_suffix(".txt").read_text(encoding="utf-8-sig")
-        image_link = quote(
-            Path(os.path.relpath(image_path, output.parent)).as_posix(), safe="/"
-        )
+        link = image_link(image_path, output.parent)
         markdown.append(
             f"## {markdown_text(heading)}\n\n"
-            f"![{markdown_text(heading)}]({image_link})\n\n"
+            f"![{markdown_text(heading)}]({link})\n\n"
             f"{markdown_text(text).replace(chr(10), '  ' + chr(10))}\n\n"
         )
 
@@ -98,10 +163,10 @@ def create_documents(
         image.drawWidth = image.imageWidth * scale
         image.drawHeight = image.imageHeight * scale
         transcript = Paragraph(
-            escape(text).replace("\n", "<br/>"), styles["BodyText"]
+            pdf_text(text, fonts), styles["BodyText"]
         )
         story.extend([
-            Paragraph(escape(heading), styles["Heading2"]),
+            Paragraph(pdf_text(heading, fonts), styles["Heading2"]),
             Table(
                 [[image, transcript]],
                 colWidths=[column_width, column_width],

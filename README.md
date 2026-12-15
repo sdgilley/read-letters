@@ -91,6 +91,52 @@ run `ollama ps` in another terminal to check the `PROCESSOR` column.
 `100% CPU` means the model is not using GPU acceleration. Try the 4B model if
 the 8B model is too slow on your computer.
 
+GPU selection is managed by Ollama, not by a Python command-line flag.
+See [Ollama hardware support](https://docs.ollama.com/gpu) for supported GPUs
+and driver requirements. The context-size setting and error handling work on
+both Windows and Mac; GPU setup differs by platform.
+
+### Windows GPU setup
+
+The Radeon 780M is not on the Windows ROCm support
+list; Vulkan is an alternative backend for additional GPUs. Current Ollama
+documentation says Vulkan is enabled by default when its backend is installed.
+If Ollama still reports CPU-only processing, check the installed GPU driver,
+backend availability, and Ollama logs rather than assuming a GPU can be forced.
+GPU acceleration and speed improvements depend on hardware and available memory.
+
+If Ollama's log explicitly says `dropping integrated GPU; to enable, set
+OLLAMA_IGPU_ENABLE=1` (observed with a Radeon 780M), you can opt in on Windows:
+
+```powershell
+[Environment]::SetEnvironmentVariable("OLLAMA_IGPU_ENABLE", "1", "User")
+```
+
+Quit Ollama from its system-tray menu, then reopen it from the Start menu so
+the server reads the setting. If the llama-head icon isn't visible, click the
+up arrow (`^`) on the taskbar to show hidden icons, then right-click Ollama
+and choose **Quit Ollama**. Stop any active transcription first. Run a
+transcription and check `ollama ps` in another terminal to confirm GPU use.
+This opts in to integrated GPU support; it does not guarantee acceleration or
+better performance. To undo it, remove the setting and restart Ollama again:
+
+```powershell
+[Environment]::SetEnvironmentVariable("OLLAMA_IGPU_ENABLE", $null, "User")
+```
+
+### Mac GPU setup
+
+On Apple Silicon Macs (M-series chips), Ollama normally uses the GPU
+automatically through Apple's Metal framework. The Windows
+`OLLAMA_IGPU_ENABLE` setting above is not needed.
+Intel Macs don't have the same automatic Apple Silicon GPU path; acceleration
+depends on supported hardware and the Ollama release, and CPU-only processing
+may be necessary.
+
+On either platform, run `ollama ps` in another terminal while transcription is
+running to check actual GPU use. Increasing `--context-size` provides more
+room for the image and response but does not enable GPU acceleration.
+
 ## Extract text from images
 
 Run commands from the repository folder. In the examples below, **choose one
@@ -189,6 +235,23 @@ then rerun with the other model selected. Completed text files are skipped even
 when you change models; the interrupted image is retried if no text file was
 saved. To compare models on the same images, use separate copies in another
 folder, or back up your text files before using `--overwrite`.
+
+### Context limits
+
+The script requests an **8,192-token context window** for the image, instructions,
+and response together, rather than relying on Ollama's default. This is not a
+speed setting: more context uses more memory and can take longer. If a response
+hits a token limit, the script reports it even when the returned text is empty
+and saves no transcription. To retry with more room, for example on Windows:
+
+```powershell
+.\.venv\Scripts\python.exe .\read-letters.py --model qwen3-vl:4b --context-size 16384
+```
+
+This still uses `new` as the scan folder. Increase context only as needed; it
+does not guarantee a useful response. Splitting a scan into smaller, legible
+sections is another option. The client timeout remains 10 minutes per request;
+very slow CPU runs can time out before the model finishes.
 
 The script stops with an error on connection, inference, or file failures.
 Empty or token-limit-truncated responses are not saved. Previously completed

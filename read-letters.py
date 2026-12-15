@@ -19,7 +19,10 @@ PROMPT = (
 LOCAL_MODELS = ("qwen3-vl:8b", "qwen3-vl:4b")
 
 
-def transcribe_folder(folder: Path, client: Client, model: str, overwrite: bool = False) -> int:
+def transcribe_folder(
+    folder: Path, client: Client, model: str, overwrite: bool = False,
+    context_size: int = 8192,
+) -> int:
     if not folder.is_dir():
         raise NotADirectoryError(f"Image folder does not exist: {folder}")
 
@@ -38,14 +41,22 @@ def transcribe_folder(folder: Path, client: Client, model: str, overwrite: bool 
         response = client.chat(
             model=model,
             messages=[{"role": "user", "content": PROMPT, "images": [str(image)]}],
-            options={"temperature": 0},
+            options={"temperature": 0, "num_ctx": context_size},
             stream=False,
         )
+        if response.done_reason == "length":
+            raise ValueError(
+                f"Transcription hit a token limit for {image} "
+                f"(context allowance: {context_size} tokens); no text file written. "
+                f"Try --context-size {context_size * 2}, or split the scan into smaller sections. "
+                "A larger context uses more memory and may take longer."
+            )
         text = response.message.content.strip()
         if not text:
-            raise ValueError(f"No transcription returned for {image}; no text file written.")
-        if response.done_reason == "length":
-            raise ValueError(f"Transcription was truncated for {image}; no text file written.")
+            raise ValueError(
+                f"No transcription returned for {image}; no text file written. "
+                "Try another model or a cropped, legible scan."
+            )
 
         temporary = None
         try:
@@ -82,20 +93,28 @@ def main() -> int:
     )
     parser.add_argument("--model", choices=LOCAL_MODELS, default=LOCAL_MODELS[0])
     parser.add_argument(
+        "--context-size", type=int, default=8192,
+        help="Context allowance in tokens for the image, prompt, and response (default: 8192).",
+    )
+    parser.add_argument(
         "--overwrite", action="store_true", help="Replace existing text files, including manual edits."
     )
     args = parser.parse_args()
+    if args.context_size <= 0:
+        parser.error("--context-size must be a positive integer")
 
     # Explicit loopback host and no proxy prevent environment settings routing images elsewhere.
     client = Client(host="http://127.0.0.1:11434", trust_env=False, timeout=600)
     try:
-        transcribe_folder(args.folder, client, args.model, args.overwrite)
+        transcribe_folder(
+            args.folder, client, args.model, args.overwrite, context_size=args.context_size
+        )
     except (ConnectionError, httpx.HTTPError, ResponseError, OSError, ValueError) as error:
         print(f"Error: {error}", file=sys.stderr)
-        print(
-            f"Check the image folder, start Ollama, and run: ollama pull {args.model}",
-            file=sys.stderr,
-        )
+        if isinstance(error, (ConnectionError, httpx.HTTPError)):
+            print("Check that Ollama is running and reachable locally.", file=sys.stderr)
+        elif isinstance(error, ResponseError) and error.status_code == 404:
+            print(f"Download the model with: ollama pull {args.model}", file=sys.stderr)
         return 1
     return 0
 

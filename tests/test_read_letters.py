@@ -46,6 +46,9 @@ class TranscriptionTests(unittest.TestCase):
                 for call in client.chat.call_args_list
             ]
             self.assertCountEqual(image_paths, [str(image), str(folder / "other.jpeg")])
+            self.assertEqual(
+                client.chat.call_args.kwargs["options"], {"temperature": 0, "num_ctx": 8192}
+            )
 
     def test_overwrite_replaces_existing_transcription(self):
         with TemporaryDirectory() as directory:
@@ -90,6 +93,44 @@ class TranscriptionTests(unittest.TestCase):
             with self.assertRaises(NotADirectoryError):
                 read_letters.transcribe_folder(Path(directory) / "missing", client, "qwen3-vl:8b")
             client.chat.assert_not_called()
+
+    def test_empty_truncated_response_reports_token_limit_and_preserves_output(self):
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            (folder / "letter.png").touch()
+            output = folder / "letter.txt"
+            output.write_bytes(b"Manual corrections")
+            with (
+                patch("sys.argv", [
+                    "read-letters.py", directory, "--overwrite", "--context-size", "16384",
+                ]),
+                patch.object(read_letters, "Client") as client,
+                patch("sys.stderr") as stderr,
+            ):
+                client.return_value.chat.return_value = response("", "length")
+                self.assertEqual(read_letters.main(), 1)
+                self.assertEqual(
+                    client.return_value.chat.call_args.kwargs["options"]["num_ctx"], 16384
+                )
+                errors = str(stderr.write.call_args_list)
+                self.assertIn("token limit", errors)
+                self.assertIn("--context-size 32768", errors)
+                self.assertNotIn("No transcription returned", errors)
+                self.assertNotIn("ollama pull", errors)
+                self.assertEqual(output.read_bytes(), b"Manual corrections")
+
+    def test_nonpositive_context_size_is_rejected_before_connecting(self):
+        for size in ("0", "-1"):
+            with (
+                self.subTest(size=size),
+                patch("sys.argv", ["read-letters.py", "--context-size", size]),
+                patch.object(read_letters, "Client") as client,
+                patch("sys.stderr"),
+            ):
+                with self.assertRaises(SystemExit) as error:
+                    read_letters.main()
+                self.assertEqual(error.exception.code, 2)
+                client.assert_not_called()
 
     def test_write_and_close_failures_leave_outputs_unchanged(self):
         create_temporary = read_letters.NamedTemporaryFile
@@ -183,7 +224,7 @@ class TranscriptionTests(unittest.TestCase):
             ):
                 client.return_value.chat.side_effect = ConnectionError("Ollama is not running")
                 self.assertEqual(read_letters.main(), 1)
-                self.assertIn("ollama pull qwen3-vl:8b", str(stderr.write.call_args_list))
+                self.assertIn("Check that Ollama is running", str(stderr.write.call_args_list))
                 client.assert_called_once_with(
                     host="http://127.0.0.1:11434", trust_env=False, timeout=600
                 )

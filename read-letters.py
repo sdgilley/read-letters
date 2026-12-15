@@ -1,8 +1,10 @@
 """Transcribe scanned letters with a downloaded model running in local Ollama."""
 
 import argparse
+import os
 from pathlib import Path
 import sys
+from tempfile import NamedTemporaryFile
 
 import httpx
 from ollama import Client, ResponseError
@@ -45,9 +47,24 @@ def transcribe_folder(folder: Path, client: Client, model: str, overwrite: bool 
         if response.done_reason == "length":
             raise ValueError(f"Transcription was truncated for {image}; no text file written.")
 
-        # Do not open the output until inference succeeds; exclusive mode protects edits.
-        with output.open("w" if overwrite else "x", encoding="utf-8") as file:
-            file.write(text + "\n")
+        temporary = None
+        try:
+            with NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=output.parent,
+                prefix=f".{output.name}.", suffix=".tmp", delete=False,
+            ) as file:
+                temporary = Path(file.name)
+                file.write(text + "\n")
+                file.flush()
+                os.fsync(file.fileno())
+            if overwrite:
+                os.replace(temporary, output)
+            else:
+                # A hard link publishes the complete file without replacing a racing writer.
+                os.link(temporary, output)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
         processed += 1
 
     print(f"Finished processing {processed} images; skipped {skipped} existing text files.")

@@ -114,6 +114,12 @@ replace them (including your edits):
 The script stops with an error on connection, inference, or file failures.
 Empty or token-limit-truncated responses are not saved. Previously completed
 files remain available; rerun without `--overwrite` to resume.
+Transcriptions are written and closed in a sibling temporary file before being
+published. A write or close failure leaves no partial transcription and preserves
+any existing corrections. Without `--overwrite`, publication uses a hard link
+to avoid replacing files created concurrently; the destination filesystem must
+support hard links (such as NTFS or APFS). Publication failures are reported
+instead of falling back to an unsafe write.
 
 Test a few representative pages first. Cursive handwriting is difficult, and a
 vision model can invent plausible words. The prompt requests literal transcription

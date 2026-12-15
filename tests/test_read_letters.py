@@ -3,7 +3,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 from ollama import ResponseError
 
@@ -90,6 +90,88 @@ class TranscriptionTests(unittest.TestCase):
             with self.assertRaises(NotADirectoryError):
                 read_letters.transcribe_folder(Path(directory) / "missing", client, "qwen3-vl:8b")
             client.chat.assert_not_called()
+
+    def test_write_and_close_failures_leave_outputs_unchanged(self):
+        create_temporary = read_letters.NamedTemporaryFile
+        for existing in (False, True):
+            for failure in ("write", "close"):
+                with self.subTest(existing=existing, failure=failure), TemporaryDirectory() as directory:
+                    folder = Path(directory)
+                    image = folder / "letter.png"
+                    image.touch()
+                    output = image.with_suffix(".txt")
+                    if existing:
+                        output.write_bytes(b"Manual corrections")
+                    client = Mock()
+                    client.chat.return_value = response("New transcription")
+
+                    def failing_temporary(*args, **kwargs):
+                        file = create_temporary(*args, **kwargs)
+                        wrapped = Mock(wraps=file)
+                        wrapped.name = file.name
+
+                        def fail_write(text):
+                            file.write(text[:3])
+                            raise OSError("Disk full")
+
+                        def close(*exc):
+                            file.__exit__(*exc)
+                            if failure == "close":
+                                raise OSError("Close failed")
+
+                        if failure == "write":
+                            wrapped.write.side_effect = fail_write
+                        context = MagicMock()
+                        context.__enter__.return_value = wrapped
+                        context.__exit__.side_effect = close
+                        return context
+
+                    with patch.object(read_letters, "NamedTemporaryFile", side_effect=failing_temporary):
+                        with self.assertRaises(OSError):
+                            read_letters.transcribe_folder(
+                                folder, client, "qwen3-vl:8b", overwrite=existing
+                            )
+
+                    if existing:
+                        self.assertEqual(output.read_bytes(), b"Manual corrections")
+                    else:
+                        self.assertFalse(output.exists())
+                    self.assertEqual(set(folder.iterdir()), {image, output} if existing else {image})
+
+    def test_concurrent_output_is_not_overwritten(self):
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            image = folder / "letter.png"
+            image.touch()
+            output = image.with_suffix(".txt")
+            client = Mock()
+
+            def concurrent_transcription(**kwargs):
+                output.write_bytes(b"Concurrent corrections")
+                return response("Model transcription")
+
+            client.chat.side_effect = concurrent_transcription
+            with self.assertRaises(FileExistsError):
+                read_letters.transcribe_folder(folder, client, "qwen3-vl:8b")
+
+            self.assertEqual(output.read_bytes(), b"Concurrent corrections")
+            self.assertEqual(set(folder.iterdir()), {image, output})
+
+    def test_publication_failure_cleans_up_and_preserves_corrections(self):
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            image = folder / "letter.png"
+            image.touch()
+            output = image.with_suffix(".txt")
+            output.write_bytes(b"Manual corrections")
+            client = Mock()
+            client.chat.return_value = response("New transcription")
+            with patch.object(read_letters.os, "replace", side_effect=OSError("Permission denied")):
+                with self.assertRaises(OSError):
+                    read_letters.transcribe_folder(folder, client, "qwen3-vl:8b", overwrite=True)
+
+            self.assertEqual(output.read_bytes(), b"Manual corrections")
+            self.assertEqual(set(folder.iterdir()), {image, output})
 
     def test_connection_failure_returns_nonzero_with_setup_guidance(self):
         with TemporaryDirectory() as directory:

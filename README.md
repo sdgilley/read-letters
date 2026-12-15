@@ -5,7 +5,7 @@ I created this project to transcribe & display letters my parents sent to each o
 There are two major steps to this project:
 
 1. Extract the text from scanned images
-1. Create a document with image / text next to each other
+1. Create Markdown and PDF documents with the images and transcriptions
 
 ## Prerequisites
 
@@ -29,8 +29,7 @@ There are two major steps to this project:
 * Install the following libraries for `create-doc.py`:
 
     ```console
-    pip install python-docx
-    pip install docx2pdf
+    python -m pip install "reportlab>=4"
     ```
 
 ## Extract text from images
@@ -41,21 +40,25 @@ You may want to then read the .txt files and fix any errors. For my parent's let
 
 ## Create a document
 
-Once you have extracted text, run `create-doc.py` to create a document with the images and text next to each other. This script creates both a .docx and .pdf file with the images and text.
+Once you have extracted text, run `python create-doc.py` to create `letters.md` and `letters.pdf`. Microsoft Word, Office, and external PDF converters are not required.
 
-(Not much error checking here yet, so make sure each image has a corresponding .txt file.)
+The Markdown contains a heading, image, and transcription for each letter page. Image links are relative to the Markdown file, so keep the images with it when sharing. The PDF places each image and its transcription side by side, with long transcriptions continuing onto additional pages.
+
+The script defaults to the `letters` folder beside the script and writes output to the current directory. Change `img_path`, `title`, `century`, and `docname` in the **USER INPUT** section as needed. Set `docname` to a `.md` filename; the PDF uses the same base name. Each image must have a matching UTF-8 `.txt` transcription in the same folder. Missing files and invalid image names raise errors rather than silently skipping letters.
 
 `create-doc.py` assumes the following format for each image:
 
-mm-dd-yy-who-p-where.jpg (or .png) where:
+yy-mm-dd-who-p-where.jpg (or .png or .jpeg) where:
 
-* yy-mm-dd: year, day, month 
+* yy-mm-dd: year, month, day
 * who: Who the letter is from
 * p: Page number
 * where: Where the letter was sent from
 
 For example: 54-01-11-dad-1-richmond.jpg
 (This format helps create a natural sort order)
+
+The scanner format `yy-mm-dd-who-where_0001.png`, such as `53-12-15-mom-richmond_0001.png`, is also supported. Images are processed recursively in relative-path order.
 
 The script reads this information to form the heading for each image.  If you change the format of these files, change the script section that puts together a heading as well.
 

@@ -10,16 +10,29 @@ offline.
 
 ## Set up a computer
 
-1. Install Python 3.10 or later and [Ollama for Windows](https://ollama.com/download/windows).
+1. Install Python 3.10 or later and Ollama:
+   [Windows](https://ollama.com/download/windows) or
+   [Mac](https://ollama.com/download/mac).
    Use a current Ollama release (Qwen3-VL requires at least 0.12.7).
-1. Clone or copy this repository. Open PowerShell in its folder.
+1. Clone or copy this repository. Open PowerShell (Windows) or Terminal (Mac)
+   in its folder.
 1. Create a virtual environment and install the Python dependencies:
+
+   **Windows (PowerShell):**
 
    ```powershell
    python -m venv .venv
    .\.venv\Scripts\python.exe -m pip install -r requirements.txt
    ```
 
+   **Mac (Terminal):**
+
+   ```bash
+   python3 -m venv .venv
+   ./.venv/bin/python -m pip install -r requirements.txt
+   ```
+
+   These commands use the virtual environment directly; activation is not needed.
    The Python `ollama` package is a client, not the Ollama application or model.
    The other dependencies support document creation.
 
@@ -38,7 +51,8 @@ offline.
 
 1. To create PDFs with the document script, also install Microsoft Word.
    `docx2pdf` requires Word on Windows or macOS; PDF conversion is not supported
-   by this script on Linux.
+   by this script on Linux. On Mac, allow Terminal (or the app running Python)
+   to control Microsoft Word if macOS asks for Automation permission.
 
 On another computer, repeat these steps, including the model download.
 Do not copy the virtual environment. Copy your images and edited text files
@@ -48,15 +62,32 @@ separately if they are not in Git; the `new` folder is ignored by Git.
 
 Place scans in a folder named `new` beside the script, then run:
 
+**Windows (PowerShell):**
+
 ```powershell
 .\.venv\Scripts\python.exe .\read-letters.py
 ```
 
+**Mac (Terminal):**
+
+```bash
+./.venv/bin/python ./read-letters.py
+```
+
 Or specify any image folder:
+
+**Windows (PowerShell):**
 
 ```powershell
 .\.venv\Scripts\python.exe .\read-letters.py "C:\Scans\Letters"
 .\.venv\Scripts\python.exe .\read-letters.py "C:\Scans\Letters" --model qwen3-vl:4b
+```
+
+**Mac (Terminal):**
+
+```bash
+./.venv/bin/python ./read-letters.py "$HOME/Scans/Letters"
+./.venv/bin/python ./read-letters.py "$HOME/Scans/Letters" --model qwen3-vl:4b
 ```
 
 The script searches subfolders for JPG, JPEG, and PNG images, and writes a UTF-8
@@ -68,8 +99,16 @@ Keep Ollama running; if its application is not running, start it or run
 **Existing text files are skipped**, protecting manual corrections. To explicitly
 replace them (including your edits):
 
+**Windows (PowerShell):**
+
 ```powershell
 .\.venv\Scripts\python.exe .\read-letters.py "C:\Scans\Letters" --overwrite
+```
+
+**Mac (Terminal):**
+
+```bash
+./.venv/bin/python ./read-letters.py "$HOME/Scans/Letters" --overwrite
 ```
 
 The script stops with an error on connection, inference, or file failures.
@@ -89,8 +128,16 @@ Edit the settings at the top of `create-doc.py` if you want a different input
 folder, document title, century, or output name. The default input path is
 relative to the script, so the repository can move to another computer.
 
+**Windows (PowerShell):**
+
 ```powershell
 .\.venv\Scripts\python.exe .\create-doc.py
+```
+
+**Mac (Terminal):**
+
+```bash
+./.venv/bin/python ./create-doc.py
 ```
 
 This creates `letters.docx` and `letters.pdf` in the current working directory,
@@ -112,6 +159,14 @@ If you change the naming scheme, update the heading logic in `create-doc.py`.
 Tests use mocked inference and temporary images; they do not need a downloaded
 model and do not send scans anywhere.
 
+**Windows (PowerShell):**
+
 ```powershell
 .\.venv\Scripts\python.exe -m unittest discover -s tests
+```
+
+**Mac (Terminal):**
+
+```bash
+./.venv/bin/python -m unittest discover -s tests
 ```
